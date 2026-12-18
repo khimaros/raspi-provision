@@ -9,7 +9,10 @@ mode=ap
 ssid=raspberrypi
 
 [wifi-security]
+group=ccmp;
 key-mgmt=wpa-psk
+pairwise=ccmp;
+proto=rsn;
 psk=raspberrypi
 
 [ipv4]

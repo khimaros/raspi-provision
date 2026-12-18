@@ -21,6 +21,9 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("CUSTOM_HOSTNAME", "empusa"),
     ("CUSTOM_USERNAME", "empusa"),
     ("CUSTOM_PASSWORD", "empusa05"),
+    ("HOTSPOT_SSID", ""),
+    ("HOTSPOT_PSK", ""),
+    ("HOTSPOT_ADDRESS", ""),
     ("OVERLAY", ""),
     ("MOUNT_DEVICE", "/dev/sda"),
     ("ADDRESS", "10.55.0.1"),
@@ -68,8 +71,13 @@ const INIT_CUSTOMIZE_ENV: &str = "\
 
 #CUSTOM_HOSTNAME=myhost
 #CUSTOM_USERNAME=myuser
-# password must be at least 8 bytes for the hotspot to work
+# password must be at least 8 bytes for the hotspot to work; set empty
+# (CUSTOM_PASSWORD=) for ssh-key-only login (requires HOTSPOT_PSK + authorized_keys)
 #CUSTOM_PASSWORD=mypassword
+# optional hotspot overrides (default to CUSTOM_HOSTNAME, CUSTOM_PASSWORD, 10.55.2.1/24)
+#HOTSPOT_SSID=myhost-ap
+#HOTSPOT_PSK=mywifipassword
+#HOTSPOT_ADDRESS=192.168.4.1/24
 
 # overlay root: persist (changes survive) or tmpfs (clean slate each boot).
 # leave unset for a plain writable image.
@@ -114,6 +122,12 @@ enum Cmd {
     Download,
     /// build a provisioned image from customize.env + ./overlay
     Image {
+        /// extra overlay directories to layer on top (repeatable, last wins)
+        #[arg(long = "overlay", value_name = "DIR")]
+        overlays: Vec<PathBuf>,
+        /// extra depends directories whose package lists are merged in (repeatable)
+        #[arg(long = "depends", value_name = "DIR")]
+        depends_dirs: Vec<PathBuf>,
         /// where to write it (default ./images/<hostname>.img.gz); gzip-compressed if it ends in .gz
         path: Option<PathBuf>,
     },
@@ -128,7 +142,14 @@ enum Cmd {
     /// bake an ssh public key into ./overlay (default ~/.ssh/id_rsa.pub)
     Authorize { keyfile: Option<PathBuf> },
     /// push ./overlay, install depends, and apt full-upgrade a running device
-    Update,
+    Update {
+        /// extra overlay directories to push after ./overlay (repeatable, last wins)
+        #[arg(long = "overlay", value_name = "DIR")]
+        overlays: Vec<PathBuf>,
+        /// extra depends directories whose package lists are merged in (repeatable)
+        #[arg(long = "depends", value_name = "DIR")]
+        depends_dirs: Vec<PathBuf>,
+    },
     /// write a built image to the card of a running device over ssh, keeping its persist partition, and restart it
     Ota {
         /// the image to write, gzip-compressed if it ends in .gz (default: the one `image` builds)
@@ -179,10 +200,10 @@ fn main() {
     let r = match cli.cmd {
         Cmd::Init { dir } => init(dir.unwrap_or_else(|| PathBuf::from("."))),
         Cmd::Download => download(),
-        Cmd::Image { path } => image(path),
+        Cmd::Image { overlays, depends_dirs, path } => image(path, &overlays, &depends_dirs),
         Cmd::Flash { path, wipe } => flash(path, wipe),
         Cmd::Authorize { keyfile } => authorize(keyfile),
-        Cmd::Update => update(),
+        Cmd::Update { overlays, depends_dirs } => update(&overlays, &depends_dirs),
         Cmd::Ota { path, wipe } => ota(path, wipe),
         Cmd::Ssh { root } => run(ssh_cmd(&config(), root, false, &[])),
         Cmd::Network { connection } => network(connection),
@@ -241,13 +262,28 @@ fn is_gzip(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == GZIP_EXTENSION)
 }
 
-// the ordered layer list for an overlay dir: bundled base then the project's own.
-fn layer_list(fw: &Path, name: &str) -> String {
+// validate and canonicalize explicit --overlay / --depends paths before running anything.
+fn resolve_extra_dirs(dirs: &[PathBuf], kind: &str) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        if !dir.is_dir() {
+            return Err(format!("{kind} directory not found: {}", dir.display()));
+        }
+        out.push(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+    }
+    Ok(out)
+}
+
+// the ordered layer list for an overlay dir: bundled base, project's own, then explicit extras.
+fn layer_list(fw: &Path, name: &str, extras: &[PathBuf]) -> String {
     let mut layers = vec![fw.join(name).to_string_lossy().into_owned()];
     let project = PathBuf::from(name);
     if project.is_dir() {
         let abs = project.canonicalize().unwrap_or(project);
         layers.push(abs.to_string_lossy().into_owned());
+    }
+    for dir in extras {
+        layers.push(dir.to_string_lossy().into_owned());
     }
     layers.join(" ")
 }
@@ -302,9 +338,11 @@ fn read_depends(dirs: &[PathBuf]) -> Vec<String> {
     out
 }
 
-// the bundled base package lists, then the project's own.
-fn depends(fw: &Path) -> Vec<String> {
-    read_depends(&[fw.join("depends"), PathBuf::from("depends")])
+// the bundled base package lists, the project's own, and any explicit extra dirs.
+fn depends(fw: &Path, extras: &[PathBuf]) -> Vec<String> {
+    let mut dirs = vec![fw.join("depends"), PathBuf::from("depends")];
+    dirs.extend(extras.iter().cloned());
+    read_depends(&dirs)
 }
 
 // ---- build / flash --------------------------------------------------------
@@ -330,19 +368,21 @@ fn download() -> R {
     run(cmd)
 }
 
-fn image(path: Option<PathBuf>) -> R {
+fn image(path: Option<PathBuf>, overlays: &[PathBuf], depends_dirs: &[PathBuf]) -> R {
     let c = config();
     if !Path::new(&c["IMAGE_RASPIOS"]).exists() {
         return Err(format!("upstream image not found: {} (run: raspi-provision download)", c["IMAGE_RASPIOS"]));
     }
+    let extra_overlays = resolve_extra_dirs(overlays, "overlay")?;
+    let extra_depends = resolve_extra_dirs(depends_dirs, "depends")?;
     let fw = extract_framework()?;
     let mut cmd = Command::new(fw.join("toolbox/build-image"));
     cmd.arg(&c["IMAGE_RASPIOS"]).arg(path.unwrap_or_else(|| image_path(&c))).arg(&c["OVERLAY"]);
     for (k, v) in &c {
         cmd.env(k, v);
     }
-    cmd.env("OVERLAY_LAYERS", layer_list(&fw, "overlay"));
-    cmd.env("DEPENDS", depends(&fw).join(" "));
+    cmd.env("OVERLAY_LAYERS", layer_list(&fw, "overlay", &extra_overlays));
+    cmd.env("DEPENDS", depends(&fw, &extra_depends).join(" "));
     run(cmd)
 }
 
@@ -470,22 +510,31 @@ fn authorize(keyfile: Option<PathBuf>) -> R {
 
 // ---- maintain (over ssh) --------------------------------------------------
 
-fn update() -> R {
+fn update(overlays: &[PathBuf], depends_dirs: &[PathBuf]) -> R {
     let c = config();
+    let extra_overlays = resolve_extra_dirs(overlays, "overlay")?;
+    let extra_depends = resolve_extra_dirs(depends_dirs, "depends")?;
     let fw = extract_framework()?;
     let target = format!("root@{}", c["ADDRESS"]);
-    // push the project overlay (the FAT firmware partition is left alone; reflash
-    // for config.txt/cmdline changes), refresh apt lists so neither install nor
-    // upgrade works from stale indexes, then install depends and upgrade.
+    // push the project overlay and any extra overlays (the FAT firmware partition
+    // is left alone; reflash for config.txt/cmdline changes), refresh apt lists so
+    // neither install nor upgrade works from stale indexes, then install depends and upgrade.
+    let mut push_dirs = Vec::new();
     if Path::new("overlay").is_dir() {
+        push_dirs.push("overlay/".to_string());
+    }
+    for dir in &extra_overlays {
+        push_dirs.push(format!("{}/", dir.display()));
+    }
+    for src in &push_dirs {
         let mut rsync = Command::new("rsync");
         rsync.args(["-e", &format!("ssh {}", SSH_ACCEPT_NEW.join(" "))])
-            .args(["-rlptD", "--exclude=/boot/firmware", "--exclude=.gitkeep", "overlay/"])
+            .args(["-rlptD", "--exclude=/boot/firmware", "--exclude=.gitkeep", src])
             .arg(format!("{target}:/"));
         run(rsync)?;
     }
     run(ssh_cmd(&c, true, false, &["apt-get", "update"]))?;
-    let pkgs = depends(&fw);
+    let pkgs = depends(&fw, &extra_depends);
     if !pkgs.is_empty() {
         let mut apt = ssh_cmd(&c, true, false, &["apt-get", "-y", "install"]);
         apt.args(&pkgs);

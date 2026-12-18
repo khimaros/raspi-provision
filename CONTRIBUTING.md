@@ -69,7 +69,12 @@ scenarios read `CUSTOM_*` from the environment.
 - `make test`               -- the standard pre-commit suite: `test-update` +
   `test-flash` + `test-ota` + `test-e2e` (persist) + `test-usb-host`
 - `make test-clean`         -- remove work artifacts in `tests/.work/`
-- `make clean`              -- that, and cargo's `target/`. `images/` is left
+- `make clean-build`        -- that, and cargo's `target/`
+- `make clean-intermediates` -- cargo's `target/` but the release binary
+- `make clean-deps`         -- the apt cache in `images/.apt-cache`
+- `make clean`              -- `clean-build` and `clean-deps`
+- `make clean-fetched`      -- the upstream raspios image and kernel debs.
+  the `images/*.img` built for devices are never removed
 
 before committing, run `make precommit` (runs `make test`). prefer end-to-end
 integration tests over unit tests.

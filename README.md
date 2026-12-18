@@ -34,7 +34,10 @@ it from the current directory, or from DIR with `-C DIR` (e.g. `raspi-provision
 ```
 CUSTOM_HOSTNAME=myhost
 CUSTOM_USERNAME=myuser
-CUSTOM_PASSWORD=mypassword   # at least 8 bytes so the hotspot works
+CUSTOM_PASSWORD=mypassword   # at least 8 bytes, or empty for ssh-key-only login
+HOTSPOT_SSID=myhost-ap       # optional; defaults to CUSTOM_HOSTNAME
+HOTSPOT_PSK=mywifipassword   # optional; defaults to CUSTOM_PASSWORD (required if empty)
+HOTSPOT_ADDRESS=192.168.4.1/24 # optional; defaults to 10.55.2.1/24
 OVERLAY=tmpfs                # persist | tmpfs; unset builds a plain image
 MOUNT_DEVICE=/dev/sdb        # the sdcard device that `flash` writes
 ADDRESS=10.55.0.1            # a running device, for the maintain commands
@@ -218,3 +221,5 @@ raspi-provision image && raspi-provision flash
 
 your `overlay/` and `depends/` layer on top of the framework's base
 (last-writer-wins per file), so you override or extend it without forking.
+you can also pass repeatable `--overlay DIR` and `--depends DIR` flags to
+`image` and `update` to layer externally staged trees on top.

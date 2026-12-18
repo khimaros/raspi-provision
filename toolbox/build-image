@@ -30,7 +30,10 @@ IMAGE_ID_FILE=/etc/raspi-provision-image-id
 KEEP_MAGIC="raspi-provision keep 1"
 CUSTOM_HOSTNAME="${CUSTOM_HOSTNAME:?CUSTOM_HOSTNAME must be set}"
 CUSTOM_USERNAME="${CUSTOM_USERNAME:?CUSTOM_USERNAME must be set}"
-CUSTOM_PASSWORD="${CUSTOM_PASSWORD:?CUSTOM_PASSWORD must be set}"
+CUSTOM_PASSWORD="${CUSTOM_PASSWORD:-}"
+HOTSPOT_SSID="${HOTSPOT_SSID:-$CUSTOM_HOSTNAME}"
+HOTSPOT_PSK="${HOTSPOT_PSK:-$CUSTOM_PASSWORD}"
+HOTSPOT_ADDRESS="${HOTSPOT_ADDRESS:-}"
 FIRST_USER_UID=1000
 # supplementary groups the first raspios user belongs to (hardware + admin).
 USER_GROUPS="adm dialout cdrom sudo audio video plugdev games users input render netdev gpio i2c spi"
@@ -48,6 +51,28 @@ export PATH="$PATH:/usr/sbin:/sbin"
 
 case "$MODE" in ""|tmpfs|persist) ;; *) echo "overlay-mode must be tmpfs, persist, or empty" >&2; exit 1 ;; esac
 [ -f "$SRC" ] || { echo "source image not found: $SRC" >&2; exit 1; }
+if [ -z "$CUSTOM_PASSWORD" ]; then
+	[ -n "$HOTSPOT_PSK" ] || { echo "HOTSPOT_PSK must be set when CUSTOM_PASSWORD is empty" >&2; exit 1; }
+	root_keys=""
+	home_keys=""
+	for layer in $OVERLAY_LAYERS; do
+		[ -f "$layer/root/.ssh/authorized_keys" ] && root_keys="$layer/root/.ssh/authorized_keys"
+		for kf in "$layer/home/user/.ssh/authorized_keys" "$layer"/home/*/.ssh/authorized_keys "$layer/home/$CUSTOM_USERNAME/.ssh/authorized_keys"; do
+			[ -f "$kf" ] && home_keys="$kf"
+		done
+	done
+	has_ssh_key=0
+	for kf in "$root_keys" "$home_keys"; do
+		if [ -n "$kf" ] && grep -Eq '^[[:space:]]*[^#[:space:]]' "$kf"; then
+			has_ssh_key=1
+			break
+		fi
+	done
+	if [ "$has_ssh_key" = 0 ]; then
+		echo "CUSTOM_PASSWORD is empty but no ssh authorized_keys found in overlay" >&2
+		exit 1
+	fi
+fi
 for t in guestfish tar cpio unmkinitramfs sfdisk openssl gzip; do
 	command -v "$t" >/dev/null || { echo "missing required tool: $t" >&2; exit 1; }
 done
@@ -96,13 +121,31 @@ echo ', +' | sfdisk -q --no-reread --force -N 2 "$OUT"
 # files under it land there. tar preserves modes and symlinks.
 tar --numeric-owner --owner=0 --group=0 --exclude='./home/*' \
     -C "$OVERLAY_STAGE" -cf "$WORK/overlay.tar" .
-# the template home dir under overlay/home (any name) becomes the first user's home.
+# merge template home dirs under overlay/home/ into the first user's home:
+# bundled home/user first, any other dirs next, and home/$CUSTOM_USERNAME last.
 have_home=0
-home_src="$(find "$OVERLAY_STAGE/home" -mindepth 1 -maxdepth 1 -type d | head -1)"
-if [ -n "$home_src" ]; then
-	have_home=1
-	tar --numeric-owner --owner="$FIRST_USER_UID" --group="$FIRST_USER_UID" \
-	    -C "$home_src" -cf "$WORK/home.tar" .
+if [ -d "$OVERLAY_STAGE/home" ]; then
+	HOME_STAGE="$WORK/home-stage"
+	mkdir -p "$HOME_STAGE"
+	if [ -d "$OVERLAY_STAGE/home/user" ]; then
+		cp -a "$OVERLAY_STAGE/home/user/." "$HOME_STAGE/"
+		have_home=1
+	fi
+	for d in "$OVERLAY_STAGE/home"/*; do
+		[ -d "$d" ] || continue
+		base="$(basename "$d")"
+		[ "$base" = user ] || [ "$base" = "$CUSTOM_USERNAME" ] && continue
+		cp -a "$d/." "$HOME_STAGE/"
+		have_home=1
+	done
+	if [ "$CUSTOM_USERNAME" != user ] && [ -d "$OVERLAY_STAGE/home/$CUSTOM_USERNAME" ]; then
+		cp -a "$OVERLAY_STAGE/home/$CUSTOM_USERNAME/." "$HOME_STAGE/"
+		have_home=1
+	fi
+	if [ "$have_home" = 1 ]; then
+		tar --numeric-owner --owner="$FIRST_USER_UID" --group="$FIRST_USER_UID" \
+		    -C "$HOME_STAGE" -cf "$WORK/home.tar" .
+	fi
 fi
 
 # the hostname goes straight to /etc/hostname; the hosts + hotspot files are sed'd
@@ -112,14 +155,23 @@ cat > "$WORK/customize-files" <<EOF
 #!/bin/bash
 d="\$1"
 sed -i 's/^127\\.0\\.1\\.1.*/127.0.1.1\\t$CUSTOM_HOSTNAME/' "\$d/hosts"
-sed -i 's/^ssid=.*/ssid=$CUSTOM_HOSTNAME/' "\$d/hotspot"
-sed -i 's/^psk=.*/psk=$CUSTOM_PASSWORD/' "\$d/hotspot"
+sed -i 's/^ssid=.*/ssid=$HOTSPOT_SSID/' "\$d/hotspot"
+sed -i 's/^psk=.*/psk=$HOTSPOT_PSK/' "\$d/hotspot"
 EOF
+if [ -n "$HOTSPOT_ADDRESS" ]; then
+	printf "sed -i 's|^address1=.*|address1=%s|' \"\$d/hotspot\"\n" "$HOTSPOT_ADDRESS" >> "$WORK/customize-files"
+fi
 chmod +x "$WORK/customize-files"
 
 # the SHA-512 hash contains '$' which must not be shell-expanded when the helper
 # runs, so pass it via a file rather than embedding it in the generated script.
-printf '%s' "$CUSTOM_PASSWORD" | openssl passwd -6 -stdin > "$WORK/hash"
+# empty CUSTOM_PASSWORD writes '*' (disables password login, allows ssh keys).
+if [ -n "$CUSTOM_PASSWORD" ]; then
+	printf '%s' "$CUSTOM_PASSWORD" | openssl passwd -6 -stdin > "$WORK/hash"
+else
+	printf '*\n' > "$WORK/hash"
+	printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$WORK/90-key-only.conf"
+fi
 days=$(( $(date +%s) / 86400 ))
 
 # host-side helper: bake the user offline by RENAMING the stock first user (the
@@ -248,6 +300,12 @@ echo "provisioning image with guestfish (mode=${MODE:-plain})"
 	# userconfig.service itself is masked via the overlay; without these the banner shows
 	# on every login and the wizard hangs on tty8 waiting for a username.
 	echo "rm-f /etc/ssh/sshd_config.d/rename_user.conf"
+	if [ -z "$CUSTOM_PASSWORD" ]; then
+		echo "mkdir-p /etc/ssh/sshd_config.d"
+		echo "upload $WORK/90-key-only.conf /etc/ssh/sshd_config.d/90-key-only.conf"
+		echo "chmod 0644 /etc/ssh/sshd_config.d/90-key-only.conf"
+		echo "chown 0 0 /etc/ssh/sshd_config.d/90-key-only.conf"
+	fi
 	# bake hostname + hotspot identity from CUSTOM_* at build time.
 	echo "upload $WORK/hostname /etc/hostname"
 	echo "download /etc/hosts $WORK/hosts"

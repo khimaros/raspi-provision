@@ -4,6 +4,20 @@
 CARGO := cargo
 BIN := target/release/raspi-provision
 
+# `make clean-build`: cargo's target/ (cargo clean) and the scratch disks a
+# test run leaves in tests/.work, which the next run makes again offline.
+CLEAN_BUILD := tests/.work
+# `make clean-intermediates`: target less the files at the top of each
+# release/ dir, where $(BIN) is. the next build compiles every crate again
+CLEAN_INTERMEDIATES := target
+# `make clean-deps`: the debs and lists bake-depends fetches with the host's
+# apt-get. the next image build downloads them again.
+CLEAN_DEPS := images/.apt-cache
+# `make clean-fetched`: the pinned upstream raspios image (`raspi-provision
+# download`) and the sha-pinned kernel debs test-kernel-update fetches.
+# images/*.img stay in every tier: they are the images built for a device.
+CLEAN_FETCHED := images/raspios-lite.img.xz images/linux-base-*.deb images/linux-image-*.deb
+
 build:
 	$(CARGO) build
 .PHONY: build
@@ -17,11 +31,28 @@ install: build-release
 	install -Dm755 $(BIN) $(HOME)/.local/bin/raspi-provision
 .PHONY: install
 
-# remove what building and testing leave behind. images/ stays: it holds the
-# upstream download, and images built for a device.
-clean: test-clean
+clean-build:
 	$(CARGO) clean
+	rm -rf $(CLEAN_BUILD)
+.PHONY: clean-build
+
+clean-intermediates:
+	for t in $(CLEAN_INTERMEDIATES); do [ ! -d $$t ] || { \
+		find $$t -regextype posix-extended ! -type d ! -name CACHEDIR.TAG \
+			\( -name '*.d' -o ! -regex "$$t/([^/]+/)?release/[^/]+" \) -delete && \
+		find $$t -mindepth 1 -type d -empty -delete; } || exit 1; done
+.PHONY: clean-intermediates
+
+clean-deps:
+	rm -rf $(CLEAN_DEPS)
+.PHONY: clean-deps
+
+clean: clean-build clean-deps
 .PHONY: clean
+
+clean-fetched:
+	rm -f $(CLEAN_FETCHED)
+.PHONY: clean-fetched
 
 null:
 	@echo "see README for instructions; end users run 'raspi-provision <cmd>'"
@@ -82,6 +113,11 @@ test-update: build
 	python3 tests/scenarios/maintain-update.py
 .PHONY: test-update
 
+# guestfish-only: verify --overlay/--depends layering, home merge, and hotspot overrides.
+test-image-layers: build
+	python3 tests/scenarios/image-layers.py
+.PHONY: test-image-layers
+
 # device-free: a fake sudo lets dd write gzip and raw images to a file standing in for the card.
 test-flash: build
 	python3 tests/scenarios/flash-image.py
@@ -99,12 +135,12 @@ test-ota-write: build
 	tests/scenarios/ota-write.sh $(OTA)
 .PHONY: test-ota-write
 
-# standard pre-commit suite: maintain update + flash + ota + overlay provisioning (persist) + usb host mode.
-test: test-update test-flash test-ota test-e2e test-usb-host
+# standard pre-commit suite: maintain update + image layers + flash + ota + overlay provisioning (persist) + usb host mode.
+test: test-update test-image-layers test-flash test-ota test-e2e test-usb-host
 .PHONY: test
 
 test-clean:
-	rm -rf tests/.work
+	rm -rf $(CLEAN_BUILD)
 .PHONY: test-clean
 
 precommit: test
