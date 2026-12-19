@@ -23,6 +23,7 @@ framework itself.
 ```
 make build        # cargo build --release -> target/release/raspi-provision
 make install      # also install it to ~/.local/bin
+make bump         # file-only version bump (default LEVEL=minor; supports LEVEL=patch|minor|major or VERSION=X.Y.Z)
 ```
 
 then drive it from a working directory holding a `customize.env` (or point it at
@@ -66,8 +67,10 @@ scenarios read `CUSTOM_*` from the environment.
   system, power-cycle, assert the card boots that image with home and the host
   key kept and the old system's changes gone. `OTA=wipe` for the other way.
   about 45 minutes, so not in `make test`
-- `make test`               -- the standard pre-commit suite: `test-update` +
-  `test-flash` + `test-ota` + `test-e2e` (persist) + `test-usb-host`
+- `make test-release`       -- device-free: static checks on `.github/workflows/release.yml`
+- `make test`               -- the standard pre-commit suite: `test-release` +
+  `test-update` + `test-image-layers` + `test-flash` + `test-ota` +
+  `test-e2e` (persist) + `test-usb-host`
 - `make test-clean`         -- remove work artifacts in `tests/.work/`
 - `make clean-build`        -- that, and cargo's `target/`
 - `make clean-intermediates` -- cargo's `target/` but the release binary
@@ -76,12 +79,12 @@ scenarios read `CUSTOM_*` from the environment.
 - `make clean-fetched`      -- the upstream raspios image and kernel debs.
   the `images/*.img` built for devices are never removed
 
-before committing, run `make precommit` (runs `make test`). prefer end-to-end
+before committing, run `make precommit` (runs `make lint` and `make test`). prefer end-to-end
 integration tests over unit tests.
 
 ### prerequisites
 
-- a rust toolchain (pinned to 1.95 via `.mise.toml`; `mise install` provides it)
+- a rust toolchain (pinned via `.mise.toml`; `mise install` provides it)
 - `qemu-system-aarch64` >= 11 (provides the `raspi4b` machine; also used by
   `image` to install `depends/`)
 - `apt-get` + `dpkg-deb` (host-side download of `depends/` for the image)

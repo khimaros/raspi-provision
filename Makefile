@@ -31,6 +31,13 @@ install: build-release
 	install -Dm755 $(BIN) $(HOME)/.local/bin/raspi-provision
 .PHONY: install
 
+# file-only version bump (no git mutations); defaults to minor (patch -> 0).
+# override with LEVEL=patch|minor|major or VERSION=X.Y.Z.
+LEVEL := minor
+bump:
+	python3 scripts/bump.py --level "$(LEVEL)" $(if $(VERSION),--version "$(VERSION)")
+.PHONY: bump
+
 clean-build:
 	$(CARGO) clean
 	rm -rf $(CLEAN_BUILD)
@@ -135,13 +142,22 @@ test-ota-write: build
 	tests/scenarios/ota-write.sh $(OTA)
 .PHONY: test-ota-write
 
-# standard pre-commit suite: maintain update + image layers + flash + ota + overlay provisioning (persist) + usb host mode.
-test: test-update test-image-layers test-flash test-ota test-e2e test-usb-host
+# device-free: static checks on .github/workflows/release.yml.
+test-release:
+	python3 tests/scenarios/release-workflow.py
+.PHONY: test-release
+
+# standard pre-commit suite: release workflow + maintain update + image layers + flash + ota + overlay provisioning (persist) + usb host mode.
+test: test-release test-update test-image-layers test-flash test-ota test-e2e test-usb-host
 .PHONY: test
 
 test-clean:
 	rm -rf $(CLEAN_BUILD)
 .PHONY: test-clean
 
-precommit: test
+lint:
+	$(CARGO) clippy --all-targets -- -D warnings
+.PHONY: lint
+
+precommit: lint test
 .PHONY: precommit
