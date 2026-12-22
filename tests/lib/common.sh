@@ -38,13 +38,13 @@ export BAKE_DEPENDS="${BAKE_DEPENDS:-0}"
 # about where persist starts.
 export PERSIST_ALIGN_MIB="${PERSIST_ALIGN_MIB:-1}"
 
-# the scenarios build images through the raspi-provision binary; prefer the debug
-# build (what `make build` produces), falling back to the release build.
+# the scenarios build images through the raspi-provision binary; prefer the release
+# build (what `make build` produces), falling back to a debug build.
 if [ -z "${BIN:-}" ]; then
-  for cand in "$REPO/target/debug/raspi-provision" "$REPO/target/release/raspi-provision"; do
+  for cand in "$REPO/target/release/raspi-provision" "$REPO/target/debug/raspi-provision"; do
     [ -x "$cand" ] && { BIN="$cand"; break; }
   done
-  : "${BIN:=$REPO/target/debug/raspi-provision}"
+  : "${BIN:=$REPO/target/release/raspi-provision}"
 fi
 need_binary() { [ -x "$BIN" ] || die "binary not built: $BIN (run: make build)"; }
 

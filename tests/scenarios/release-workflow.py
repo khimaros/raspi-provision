@@ -11,6 +11,7 @@ import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github/workflows/release.yml"
+RELEASE_NOTES = REPO / ".github/release-notes.md"
 MISE_CONFIG = REPO / ".mise.toml"
 BUILD_RS = REPO / "build.rs"
 MAIN_RS = REPO / "src/main.rs"
@@ -20,6 +21,18 @@ SHA_USES = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
 FULL_SHA = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 BAD_TAG_GLOB = re.compile(r"v\[0-9\]\+")
 LOCAL_PATH = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
+MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)")
+CORE_MAKE_TARGETS = (
+    "build",
+    "lint",
+    "test",
+    "test-e2e",
+    "precommit",
+    "bump",
+    "release",
+    "clean",
+    "clean-intermediates",
+)
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
@@ -67,6 +80,39 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("--verify-tag", self.text)
         self.assertIn("--generate-notes", self.text)
         self.assertIn("SHA256SUMS", self.text)
+
+    def test_release_notes_and_reap_installability(self):
+        self.assertTrue(RELEASE_NOTES.is_file(), ".github/release-notes.md must exist")
+        notes = RELEASE_NOTES.read_text(encoding="utf-8")
+        self.assertTrue(notes.isascii(), "release notes must be ASCII only")
+        self.assertIsNone(LOCAL_PATH.search(notes), "release notes must not contain local home paths")
+        self.assertIn("## install", notes)
+        self.assertIn("reap install github.com/khimaros/raspi-provision", notes)
+        self.assertIn("SHA256SUMS", notes)
+        self.assertIn("## quick start", notes)
+        # publish job must checkout repo and prepend .github/release-notes.md above --generate-notes
+        publish = self.text.split("\n  publish:", 1)[1]
+        self.assertIn("actions/checkout@", publish)
+        self.assertIn(".github/release-notes.md", publish)
+        self.assertIn('--notes "$(cat .github/release-notes.md)" --generate-notes', publish)
+        # reap-compatible linux tar.gz asset naming
+        self.assertIn('name="raspi-provision-${GITHUB_REF_NAME}-${{ matrix.target }}"', self.text)
+        self.assertIn('tar -C dist -czf "dist/${name}.tar.gz" "${name}"', self.text)
+
+    def test_canonical_makefile_targets_and_mise_pins(self):
+        mf_text = MAKEFILE.read_text(encoding="utf-8")
+        targets = {
+            m.group(1)
+            for line in mf_text.splitlines()
+            if (m := MAKE_TARGET_RE.match(line))
+        }
+        missing = [t for t in CORE_MAKE_TARGETS if t not in targets]
+        self.assertFalse(missing, f"Makefile missing canonical targets: {missing}")
+        self.assertRegex(mf_text, r"(?m)^release:\s*build\b", "release must depend on build")
+        self.assertRegex(mf_text, r"(?m)^precommit:\s*.*\blint\b.*\btest\b", "precommit must run lint and test")
+        mise_text = MISE_CONFIG.read_text(encoding="utf-8")
+        self.assertRegex(mise_text, r'(?m)^rust\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"')
+        self.assertRegex(mise_text, r'(?m)^python\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"')
 
     def test_cargo_build_locked_remapped_and_static_musl(self):
         self.assertTrue(MISE_CONFIG.is_file(), ".mise.toml must pin rust")

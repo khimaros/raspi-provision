@@ -1,3 +1,6 @@
-# pin the rust toolchain for deterministic builds of the raspi-provision binary.
+# pin toolchains for deterministic builds, tests, and media capture.
 [tools]
 rust = "1.100.1"
+python = "3.14.7"
+vhs = "2.0.1"
+ttyd = "1.7.7"

@@ -21,8 +21,10 @@ framework itself.
 ## build
 
 ```
-make build        # cargo build --release -> target/release/raspi-provision
+make build        # cargo build --release --locked -> target/release/raspi-provision
 make install      # also install it to ~/.local/bin
+make release      # package release tar.gz + SHA256SUMS into dist/
+make media        # regenerate docs/media/hero.png via vhs
 make bump         # file-only version bump (default LEVEL=minor; supports LEVEL=patch|minor|major or VERSION=X.Y.Z)
 ```
 
